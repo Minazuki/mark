@@ -88,3 +88,30 @@ func TestPrepareAttachmentsWithSubDirBase(t *testing.T) {
 
 	assert.Equal(t, len(attaches), 3)
 }
+
+func TestCompileAttachmentLinksPreservesRIFilename(t *testing.T) {
+	link := "/download/attachments/123/mermaid-01.svg?api=v2&version=1"
+	attachment := Attachment{
+		Replace: "mermaid-01.svg",
+		Link:    link,
+	}
+	markdown := []byte(
+		`<ac:parameter ac:name="name"><ri:attachment ri:filename="mermaid-01.svg" /></ac:parameter>` +
+			"\n\n![](mermaid-01.svg)",
+	)
+
+	got := string(CompileAttachmentLinks(markdown, []Attachment{attachment}))
+	compiledLink := parseAttachmentLink(link)
+
+	assert.Contains(t, got, `ri:filename="mermaid-01.svg"`)
+	assert.NotContains(t, got, `ri:filename="`+compiledLink+`"`)
+	assert.Contains(t, got, `![](`+compiledLink+`)`)
+}
+
+func TestCompileAttachmentLinksPreservesNestedRIFilename(t *testing.T) {
+	markdown := []byte(`<ri:attachment ri:filename="diagram.svg"><ri:page ri:content-title="Architecture" /></ri:attachment>`)
+	attachments := []Attachment{{Replace: "diagram.svg", Link: "/download/attachments/1/diagram.svg"}}
+
+	got := string(CompileAttachmentLinks(markdown, attachments))
+	assert.Equal(t, string(markdown), got)
+}

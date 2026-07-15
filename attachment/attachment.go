@@ -2,6 +2,7 @@ package attachment
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
-	"cmp"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -229,6 +230,43 @@ func prepareAttachment(opener vfs.Opener, base, name string) (Attachment, error)
 	return attachment, nil
 }
 
+var riAttachmentTagRegexp = regexp.MustCompile(`(?is)<ri:attachment\b[^>]*\bri:filename\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>`)
+
+// replaceOutsideRIAttachmentTags replaces attachment references in Markdown
+// while preserving typed Confluence attachment resource identifiers. The
+// ri:filename attribute must remain a filename; replacing it with the remote
+// download URL breaks macros whose parameter type is attachment.
+func replaceOutsideRIAttachmentTags(markdown, from, to []byte) ([]byte, bool) {
+	matches := riAttachmentTagRegexp.FindAllIndex(markdown, -1)
+	if len(matches) == 0 {
+		return bytes.ReplaceAll(markdown, from, to), bytes.Contains(markdown, from)
+	}
+
+	var output bytes.Buffer
+	found := false
+	start := 0
+	for _, match := range matches {
+		outside := markdown[start:match[0]]
+		if bytes.Contains(outside, from) {
+			found = true
+		}
+		output.Write(bytes.ReplaceAll(outside, from, to))
+
+		protected := markdown[match[0]:match[1]]
+		if bytes.Contains(protected, from) {
+			found = true
+		}
+		output.Write(protected)
+		start = match[1]
+	}
+	tail := markdown[start:]
+	if bytes.Contains(tail, from) {
+		found = true
+	}
+	output.Write(bytes.ReplaceAll(tail, from, to))
+	return output.Bytes(), found
+}
+
 func CompileAttachmentLinks(markdown []byte, attachments []Attachment) []byte {
 	links := map[string]string{}
 	replaces := []string{}
@@ -251,31 +289,16 @@ func CompileAttachmentLinks(markdown []byte, attachments []Attachment) []byte {
 		to := links[replace]
 
 		found := false
-		if bytes.Contains(markdown, []byte("attachment://"+replace)) {
-			from := "attachment://" + replace
-
-			log.Debug().Msgf("replacing legacy link: %q -> %q", from, to)
-
-			markdown = bytes.ReplaceAll(
-				markdown,
-				[]byte(from),
-				[]byte(to),
-			)
-
-			found = true
+		legacy := "attachment://" + replace
+		markdown, found = replaceOutsideRIAttachmentTags(markdown, []byte(legacy), []byte(to))
+		if found {
+			log.Debug().Msgf("replacing legacy link: %q -> %q", legacy, to)
 		}
 
-		if bytes.Contains(markdown, []byte(replace)) {
-			from := replace
-
-			log.Debug().Msgf("replacing link: %q -> %q", from, to)
-
-			markdown = bytes.ReplaceAll(
-				markdown,
-				[]byte(from),
-				[]byte(to),
-			)
-
+		var replaced bool
+		markdown, replaced = replaceOutsideRIAttachmentTags(markdown, []byte(replace), []byte(to))
+		if replaced {
+			log.Debug().Msgf("replacing link: %q -> %q", replace, to)
 			found = true
 		}
 
